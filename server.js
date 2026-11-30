@@ -75,6 +75,7 @@ import reportRoutes from "./src/routes/reportRoutes.js";
 import backupRoutes from "./src/routes/backupRoutes.js";
 import businessInfoRoutes from "./src/routes/businessInfoRoutes.js";
 import setupRoutes from "./src/routes/setupRoutes.js";
+import recoveryRoutes from "./src/routes/recoveryRoutes.js";
 
 import {
     maintenanceMiddleware
@@ -103,6 +104,7 @@ app.use("/api/v1/reports", reportRoutes);
 app.use("/api/v1/backups", backupRoutes);
 app.use("/api/v1/business-info", businessInfoRoutes);
 app.use("/api/v1/setup",setupRoutes);
+app.use("/api/v1/recovery",recoveryRoutes);
 
 // 3. Health Check
 app.get("/", (req, res) => {

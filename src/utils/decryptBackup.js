@@ -5,8 +5,22 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
 const AUTH_TAG_LENGTH = 16;
 
-const decryptBackup = (encryptedBuffer) => {
-    // Validate encryption key.
+const getEncryptionKey = (masterKey = null) => {
+    // Use an explicitly supplied recovered master key.
+    if (masterKey !== null) {
+        if (
+            !Buffer.isBuffer(masterKey) ||
+            masterKey.length !== 32
+        ) {
+            throw new Error(
+                "Master encryption key must be a 32-byte Buffer."
+            );
+        }
+
+        return masterKey;
+    }
+
+    // Preserve compatibility with existing backups.
     const keyHex = process.env.BACKUP_ENCRYPTION_KEY;
 
     if (
@@ -18,15 +32,21 @@ const decryptBackup = (encryptedBuffer) => {
         );
     }
 
-    // Validate encrypted backup input.
+    return Buffer.from(keyHex, "hex");
+};
+
+const decryptBackup = (
+    encryptedBuffer,
+    masterKey = null
+) => {
     if (!Buffer.isBuffer(encryptedBuffer)) {
         throw new Error(
             "Encrypted backup must be a Buffer."
         );
     }
 
-    // Require at least one byte of encrypted content.
-    const minimumLength = IV_LENGTH + AUTH_TAG_LENGTH + 1;
+    const minimumLength =
+        IV_LENGTH + AUTH_TAG_LENGTH + 1;
 
     if (encryptedBuffer.length < minimumLength) {
         throw new Error(
@@ -34,21 +54,18 @@ const decryptBackup = (encryptedBuffer) => {
         );
     }
 
-    const key = Buffer.from(keyHex, "hex");
+    const key = getEncryptionKey(masterKey);
 
-    // Extract IV.
     const iv = encryptedBuffer.subarray(
         0,
         IV_LENGTH
     );
 
-    // Extract authentication tag.
     const authTag = encryptedBuffer.subarray(
         IV_LENGTH,
         IV_LENGTH + AUTH_TAG_LENGTH
     );
 
-    // Extract encrypted ZIP data.
     const encryptedData = encryptedBuffer.subarray(
         IV_LENGTH + AUTH_TAG_LENGTH
     );
@@ -61,7 +78,6 @@ const decryptBackup = (encryptedBuffer) => {
 
     decipher.setAuthTag(authTag);
 
-    // Authentication failure causes decipher.final() to throw.
     return Buffer.concat([
         decipher.update(encryptedData),
         decipher.final()

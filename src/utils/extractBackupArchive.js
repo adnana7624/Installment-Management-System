@@ -6,24 +6,45 @@ import unzipper from "unzipper";
 import decryptBackup from "./decryptBackup.js";
 
 // Extraction safety limits.
-const MAX_ENCRYPTED_SIZE = 1024 * 1024 * 1024; // 1 GB
+const MAX_ENCRYPTED_SIZE = 1024 * 1024 * 1024;
 const MAX_ENTRIES = 10000;
-const MAX_FILE_SIZE = 256 * 1024 * 1024; // 256 MB per file
-const MAX_TOTAL_EXTRACTED_SIZE = 2 * 1024 * 1024 * 1024; // 2 GB
+const MAX_FILE_SIZE = 256 * 1024 * 1024;
+const MAX_TOTAL_EXTRACTED_SIZE = 2 * 1024 * 1024 * 1024;
+
+// Open.buffer() exposes uncompressedSize directly.
+// The fallback supports Parse-style entries too.
+const getEntryUncompressedSize = (entry) => {
+    const rawSize =
+        entry.uncompressedSize ??
+        entry.vars?.uncompressedSize;
+
+    const fileSize = Number(rawSize);
+
+    if (
+        rawSize === undefined ||
+        !Number.isSafeInteger(fileSize) ||
+        fileSize < 0
+    ) {
+        throw new Error(
+            `Invalid ZIP file size: ${entry.path}`
+        );
+    }
+
+    return fileSize;
+};
 
 const extractBackupArchive = async (
     encryptedBuffer,
-    extractionPath
+    extractionPath,
+    masterKey = null
 ) => {
     try {
-        // 1. Validate input.
+        // 1. Validate encrypted input.
         if (
             !Buffer.isBuffer(encryptedBuffer) ||
             encryptedBuffer.length < 29
         ) {
-            throw new Error(
-                "Invalid encrypted backup data."
-            );
+            throw new Error("Invalid encrypted backup data.");
         }
 
         if (encryptedBuffer.length > MAX_ENCRYPTED_SIZE) {
@@ -41,21 +62,20 @@ const extractBackupArchive = async (
             );
         }
 
-        // 2. Decrypt backup.
-        const zipBuffer = decryptBackup(encryptedBuffer);
-
-        if (!zipBuffer.length) {
-            throw new Error(
-                "Decrypted ZIP archive is empty."
-            );
-        }
-
-        // 3. Open ZIP archive.
-        const directory = await unzipper.Open.buffer(
-            zipBuffer
+        // 2. Decrypt the backup.
+        const zipBuffer = decryptBackup(
+            encryptedBuffer,
+            masterKey
         );
 
-        // 4. Check entry count.
+        if (!zipBuffer.length) {
+            throw new Error("Decrypted ZIP archive is empty.");
+        }
+
+        // 3. Read ZIP central directory.
+        const directory = await unzipper.Open.buffer(zipBuffer);
+
+        // 4. Validate entry count.
         if (
             directory.files.length === 0 ||
             directory.files.length > MAX_ENTRIES
@@ -137,7 +157,7 @@ const extractBackupArchive = async (
 
             usedPaths.add(normalizedOutputPath);
 
-            // Reject symbolic links and unsupported entry types.
+            // Reject unsupported entry types.
             if (
                 entry.type !== "File" &&
                 entry.type !== "Directory"
@@ -158,19 +178,10 @@ const extractBackupArchive = async (
                 continue;
             }
 
-            // Read uncompressed size from ZIP metadata.
-            const fileSize = Number(
-                entry.vars?.uncompressedSize
-            );
-
-            if (
-                !Number.isSafeInteger(fileSize) ||
-                fileSize < 0
-            ) {
-                throw new Error(
-                    `Invalid ZIP file size: ${entryPath}`
-                );
-            }
+            // IMPORTANT:
+            // Open.buffer() uses entry.uncompressedSize.
+            const fileSize =
+                getEntryUncompressedSize(entry);
 
             if (fileSize > MAX_FILE_SIZE) {
                 throw new Error(
@@ -221,16 +232,17 @@ const extractBackupArchive = async (
                 }
             );
 
-            const fileBuffer = await item.entry.buffer();
+            const fileBuffer =
+                await item.entry.buffer();
 
-            // Verify actual extracted size against ZIP metadata.
+            // Verify actual extracted size.
             if (fileBuffer.length !== item.size) {
                 throw new Error(
                     `Extracted file size does not match ZIP metadata: ${item.entry.path}`
                 );
             }
 
-            // Prevent overwriting existing files.
+            // Never overwrite an existing file.
             await fs.writeFile(
                 item.outputPath,
                 fileBuffer,

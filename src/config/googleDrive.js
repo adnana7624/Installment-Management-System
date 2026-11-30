@@ -7,9 +7,11 @@ import crypto from "node:crypto";
 const tokenDirectory = path.join(process.cwd(), "storage");
 const tokenPath = path.join(tokenDirectory, "google-drive-tokens.json");
 
-let currentOAuthState = null;
+const OAUTH_STATE_DURATION = 10 * 60 * 1000;
 
-// Create Google OAuth client
+const oauthStates = new Map();
+
+// Create Google OAuth client.
 export const createGoogleOAuthClient = () => {
     return new google.auth.OAuth2(
         process.env.GOOGLE_CLIENT_ID,
@@ -18,11 +20,34 @@ export const createGoogleOAuthClient = () => {
     );
 };
 
-// Generate Google authorization URL
-export const generateGoogleAuthUrl = () => {
+// Remove expired OAuth states.
+const cleanupExpiredOAuthStates = () => {
+    const now = Date.now();
+
+    for (const [state, data] of oauthStates.entries()) {
+        if (now >= data.expiresAt) {
+            oauthStates.delete(state);
+        }
+    }
+};
+
+// Generate Google authorization URL.
+// flow can be "normal" or "recovery".
+export const generateGoogleAuthUrl = (flow = "normal") => {
+    if (!["normal", "recovery"].includes(flow)) {
+        throw new Error("Invalid Google authorization flow.");
+    }
+
+    cleanupExpiredOAuthStates();
+
     const oauth2Client = createGoogleOAuthClient();
 
-    currentOAuthState = crypto.randomBytes(32).toString("hex");
+    const state = crypto.randomBytes(32).toString("hex");
+
+    oauthStates.set(state, {
+        flow,
+        expiresAt: Date.now() + OAUTH_STATE_DURATION
+    });
 
     const authUrl = oauth2Client.generateAuthUrl({
         access_type: "offline",
@@ -30,35 +55,52 @@ export const generateGoogleAuthUrl = () => {
         scope: [
             "https://www.googleapis.com/auth/drive.file"
         ],
-        state: currentOAuthState
+        state
     });
 
     return authUrl;
 };
 
-// Verify authorization state and save Google tokens
+// Verify OAuth state, exchange authorization code,
+// and save Google tokens.
 export const saveGoogleTokens = async (code, state) => {
-    if (!currentOAuthState || state !== currentOAuthState) {
-        throw new Error("Invalid Google authorization state.");
+    cleanupExpiredOAuthStates();
+
+    const stateData = oauthStates.get(state);
+
+    if (!stateData) {
+        throw new Error(
+            "Google authorization state is invalid or expired."
+        );
     }
 
-    currentOAuthState = null;
+    // Consume state before exchanging the authorization code.
+    oauthStates.delete(state);
 
     const oauth2Client = createGoogleOAuthClient();
+
     const { tokens } = await oauth2Client.getToken(code);
 
-    await fs.mkdir(tokenDirectory, { recursive: true });
+    await fs.mkdir(tokenDirectory, {
+        recursive: true
+    });
 
     await fs.writeFile(
         tokenPath,
         JSON.stringify(tokens, null, 2),
-        "utf8"
+        {
+            encoding: "utf8",
+            mode: 0o600
+        }
     );
 
-    return tokens;
+    return {
+        tokens,
+        flow: stateData.flow
+    };
 };
 
-// Check whether Google Drive is connected
+// Check whether Google Drive is connected.
 export const isGoogleDriveConnected = async () => {
     try {
         await fs.access(tokenPath);
@@ -68,16 +110,20 @@ export const isGoogleDriveConnected = async () => {
     }
 };
 
-// Get authorized Google Drive client
+// Get authorized Google Drive client.
 export const getGoogleDriveClient = async () => {
     const oauth2Client = createGoogleOAuthClient();
 
-    const tokenData = await fs.readFile(tokenPath, "utf8");
+    const tokenData = await fs.readFile(
+        tokenPath,
+        "utf8"
+    );
+
     const tokens = JSON.parse(tokenData);
 
     oauth2Client.setCredentials(tokens);
 
-    // Save refreshed access tokens
+    // Save refreshed access tokens.
     oauth2Client.on("tokens", async (newTokens) => {
         try {
             const updatedTokens = {
@@ -88,10 +134,16 @@ export const getGoogleDriveClient = async () => {
             await fs.writeFile(
                 tokenPath,
                 JSON.stringify(updatedTokens, null, 2),
-                "utf8"
+                {
+                    encoding: "utf8",
+                    mode: 0o600
+                }
             );
         } catch (error) {
-            console.error("Google token update failed:", error.message);
+            console.error(
+                "Google token update failed:",
+                error.message
+            );
         }
     });
 

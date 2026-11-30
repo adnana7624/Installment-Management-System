@@ -1,15 +1,14 @@
+
 import Admin from "../models/adminModel.js";
 
 export const getSetupStatus = async (req, res) => {
     try {
-        const adminExists = await Admin.exists({
-            accountKey: "primary"
-        });
+        const adminExists = await Admin.exists({});
 
         return res.status(200).json({
             success: true,
             initialized: Boolean(adminExists),
-            nextStep: adminExists ? "login" : "setup"
+            nextStep: adminExists ? "login" : "recovery"
         });
 
     } catch (error) {

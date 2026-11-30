@@ -43,6 +43,7 @@ import {
 import verifyRestoredTestDatabase
     from "../utils/verifyRestoredTestDatabase.js";
 
+
 import encryptBackup from "../utils/encryptBackup.js";
 import decryptBackup from "../utils/decryptBackup.js";
 
@@ -169,6 +170,7 @@ export const connectGoogleDrive = async (req, res) => {
 // Google OAuth Callback
 // ============================================
 
+
 export const googleDriveCallback = async (req, res) => {
     try {
         const { code, state, error } = req.query;
@@ -185,7 +187,13 @@ export const googleDriveCallback = async (req, res) => {
             );
         }
 
-        await saveGoogleTokens(code, state);
+        const result = await saveGoogleTokens(code, state);
+
+        if (result.flow === "recovery") {
+            return res.redirect(
+                "http://localhost:5173/recovery?googleDrive=connected"
+            );
+        }
 
         return res.redirect(
             "http://localhost:5173/settings?googleDrive=connected"
@@ -198,10 +206,11 @@ export const googleDriveCallback = async (req, res) => {
         );
 
         return res.status(400).send(
-            `Google Drive connection failed: ${error.message}`
+            "Google Drive authorization failed. Please try again."
         );
     }
 };
+
 
 
 // ============================================
@@ -890,6 +899,42 @@ export const downloadCloudBackup = async (req, res) => {
             success: false,
             message: "Failed to download cloud backup.",
             error: error.message
+        });
+    }
+};
+
+
+
+export const connectRecoveryGoogleDrive = async (req, res) => {
+    try {
+        const adminExists = await Admin.exists({});
+
+        if (adminExists) {
+            return res.status(403).json({
+                success: false,
+                message: "Recovery is unavailable because an admin account already exists."
+            });
+        }
+
+        const authUrl = generateGoogleAuthUrl("recovery");
+
+        return res.status(200).json({
+            success: true,
+            message: "Google recovery authorization URL generated.",
+            data: {
+                authUrl
+            }
+        });
+
+    } catch (error) {
+        console.error(
+            "Recovery Google authorization error:",
+            error.message
+        );
+
+        return res.status(500).json({
+            success: false,
+            message: "Unable to start Google recovery authorization."
         });
     }
 };

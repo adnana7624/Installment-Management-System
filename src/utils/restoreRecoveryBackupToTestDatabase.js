@@ -142,7 +142,7 @@ const restoreRecoveryBackupToTestDatabase = async ({
             );
         }
 
-        // 3. Verify the selected backup belongs to our
+        // 3. Verify selected backup belongs to our
         // configured Google Drive backup folder.
         const availableBackups =
             await getRecoveryBackupsFromGoogleDrive();
@@ -188,7 +188,7 @@ const restoreRecoveryBackupToTestDatabase = async ({
             );
         }
 
-        // 7. Locate original database backup folder.
+        // 7. Verify original database backup folder.
         const sourceBackupPath = path.join(
             temporaryDirectory,
             SOURCE_DATABASE
@@ -202,7 +202,7 @@ const restoreRecoveryBackupToTestDatabase = async ({
             );
         }
 
-        // 8. Validate all seven BSON files before restoration.
+        // 8. Validate all seven BSON files.
         for (const collection of REQUIRED_COLLECTIONS) {
             const bsonPath = path.join(
                 sourceBackupPath,
@@ -221,28 +221,13 @@ const restoreRecoveryBackupToTestDatabase = async ({
         // 9. Verify mongorestore executable.
         await fs.access(MONGORESTORE_PATH);
 
-        // 10. Rename the extracted database folder.
-        //
-        // mongorestore expects a directory matching the
-        // database namespace. Without this rename, it sees
-        // Installment_Management_System and skips it when
-        // the restore namespace is IMS_Recovery_Test.
+        // 10. Remove the database name from the URI used by
+        // mongorestore. Namespace mapping below specifies the
+        // exact destination database.
+        const mongorestoreUri = new URL(targetUri.toString());
+        mongorestoreUri.pathname = "/";
 
-        const targetBackupPath = path.join(
-            temporaryDirectory,
-            TEST_DATABASE
-        );
-
-        await fs.rename(
-            sourceBackupPath,
-            targetBackupPath
-        );
-
-        console.log(
-            "Backup directory prepared for isolated recovery."
-        );
-
-        // 11. Restore ONLY into IMS_Recovery_Test.
+        // 11. Restore original namespace into test namespace.
         console.log(
             "Starting isolated recovery restore into IMS_Recovery_Test..."
         );
@@ -250,8 +235,10 @@ const restoreRecoveryBackupToTestDatabase = async ({
         const restoreResult = await execFileAsync(
             MONGORESTORE_PATH,
             [
-                `--uri=${targetUri.toString()}`,
-                `--nsInclude=${TEST_DATABASE}.*`,
+                `--uri=${mongorestoreUri.toString()}`,
+                `--nsInclude=${SOURCE_DATABASE}.*`,
+                `--nsFrom=${SOURCE_DATABASE}.*`,
+                `--nsTo=${TEST_DATABASE}.*`,
                 "--drop",
                 "--stopOnError",
                 temporaryDirectory
@@ -286,7 +273,7 @@ const restoreRecoveryBackupToTestDatabase = async ({
         );
 
     } finally {
-        // 13. Delete temporary decrypted backup files.
+        // 13. Remove temporary decrypted backup files.
         if (temporaryDirectory) {
             await fs.rm(temporaryDirectory, {
                 recursive: true,

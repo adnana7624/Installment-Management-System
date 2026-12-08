@@ -1,10 +1,14 @@
-
+﻿
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import mongoose from "mongoose";
+
+import {
+    mongorestorePath
+} from "../config/appPaths.js";
 
 import downloadBackupFromGoogleDrive
     from "./downloadBackupFromGoogleDrive.js";
@@ -30,8 +34,6 @@ const REQUIRED_COLLECTIONS = [
     "payments"
 ];
 
-const MONGORESTORE_PATH =
-    "C:\\MongoDB\\DatabaseTools\\mongorestore.exe";
 
 // Verify the restored test database.
 const verifyTestDatabase = async () => {
@@ -219,7 +221,7 @@ const restoreRecoveryBackupToTestDatabase = async ({
         }
 
         // 9. Verify mongorestore executable.
-        await fs.access(MONGORESTORE_PATH);
+        await fs.access(mongorestorePath);
 
         // 10. Remove the database name from the URI used by
         // mongorestore. Namespace mapping below specifies the
@@ -233,7 +235,7 @@ const restoreRecoveryBackupToTestDatabase = async ({
         );
 
         const restoreResult = await execFileAsync(
-            MONGORESTORE_PATH,
+            mongorestorePath,
             [
                 `--uri=${mongorestoreUri.toString()}`,
                 `--nsInclude=${SOURCE_DATABASE}.*`,
@@ -289,3 +291,4 @@ const restoreRecoveryBackupToTestDatabase = async ({
 };
 
 export default restoreRecoveryBackupToTestDatabase;
+

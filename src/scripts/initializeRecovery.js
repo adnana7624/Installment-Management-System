@@ -1,7 +1,9 @@
-
-import dotenv from "dotenv";
+import "dotenv/config";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+    storageDirectory
+} from "../config/appPaths.js";
 import readline from "node:readline/promises";
 import mongoose from "mongoose";
 
@@ -20,10 +22,7 @@ import {
 
 import uploadRecoveryPackageToGoogleDrive
     from "../utils/uploadRecoveryPackageToGoogleDrive.js";
-
-dotenv.config();
-
-const STORAGE_DIRECTORY = path.join(process.cwd(), "storage");
+const STORAGE_DIRECTORY = storageDirectory;
 
 const LOCAL_PACKAGE_PATH = path.join(
     STORAGE_DIRECTORY,

@@ -5,7 +5,8 @@ import {
     connectRecoveryGoogleDrive,
     verifyRecoveryCode,
     getRecoveryBackups,
-    restoreRecoveryBackupTest
+    restoreRecoveryBackupTest,
+    restoreRecoveryBackup
 } from "../controllers/recoveryController.js";
 
 import {
@@ -34,6 +35,12 @@ router.post(
     "/restore-test/:fileId",
     protectRecovery,
     restoreRecoveryBackupTest
+);
+
+router.post(
+    "/restore/:fileId",
+    protectRecovery,
+    restoreRecoveryBackup
 );
 
 export default router;

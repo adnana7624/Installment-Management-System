@@ -1,17 +1,17 @@
-
-import { execFile } from "node:child_process";
+﻿import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
 import mongoose from "mongoose";
 
+import {
+    mongorestorePath
+} from "../config/appPaths.js";
+
 const execFileAsync = promisify(execFile);
 
 const restoreBackupToLiveDatabase = async (extractionPath) => {
     const mongoUri = process.env.MONGO_URI;
-
-    const mongorestorePath =
-        "C:\\MongoDB\\DatabaseTools\\mongorestore.exe";
 
     const expectedDatabaseName =
         "Installment_Management_System";
@@ -45,9 +45,11 @@ const restoreBackupToLiveDatabase = async (extractionPath) => {
     }
 
     // 2. Validate target database.
-    const databaseName = restoreUri.pathname
-        .replace(/^\/+/, "")
-        .split("/")[0];
+    const databaseName = decodeURIComponent(
+        restoreUri.pathname
+            .replace(/^\/+/, "")
+            .split("/")[0]
+    );
 
     if (databaseName !== expectedDatabaseName) {
         throw new Error(
@@ -103,7 +105,6 @@ const restoreBackupToLiveDatabase = async (extractionPath) => {
     let reconnectError = null;
 
     try {
-        // 6. Mark reconnection as required before disconnecting.
         reconnectRequired = true;
 
         console.log(
@@ -116,7 +117,6 @@ const restoreBackupToLiveDatabase = async (extractionPath) => {
             "MongoDB disconnected successfully."
         );
 
-        // 7. Restore the validated backup.
         console.log(
             `Starting MongoDB restoration for ${databaseName}...`
         );
@@ -157,7 +157,6 @@ const restoreBackupToLiveDatabase = async (extractionPath) => {
         );
 
     } finally {
-        // 8. Always attempt reconnection if it was required.
         if (reconnectRequired) {
             try {
                 console.log(
@@ -181,7 +180,6 @@ const restoreBackupToLiveDatabase = async (extractionPath) => {
         }
     }
 
-    // 9. Handle reconnection failure.
     if (reconnectError) {
         throw new Error(
             "MongoDB reconnection failed after restoration. " +
@@ -190,7 +188,6 @@ const restoreBackupToLiveDatabase = async (extractionPath) => {
         );
     }
 
-    // 10. Handle restoration failure.
     if (restoreError) {
         throw new Error(
             `Live database restore failed: ${restoreError.message}`

@@ -1,17 +1,12 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { storageDirectory } from "../config/appPaths.js";
 
 // Persistent maintenance status file.
-// Backend/storage/maintenance-mode.json
-const maintenanceDirectory = path.resolve(
-    __dirname,
-    "../../storage"
-);
+// Development: Backend/storage/maintenance-mode.json
+// Installed: configured IMS application storage directory.
+const maintenanceDirectory = storageDirectory;
 
 const maintenanceFile = path.join(
     maintenanceDirectory,

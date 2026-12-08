@@ -1,16 +1,21 @@
-
 import cron from "node-cron";
 import fs from "node:fs/promises";
 import path from "node:path";
 
 import backupDatabase from "./backupDatabase.js";
 
+import Admin from "../models/adminModel.js";
+import BusinessInfo from "../models/businessInfoModel.js";
+
+import {
+    backupDirectory
+} from "../config/appPaths.js";
+
 import {
     isMaintenanceMode
 } from "../middleware/maintenanceMode.js";
 
-const backupRoot =
-    process.env.BACKUP_PATH || "D:\\IMS_Backups";
+const backupRoot = backupDirectory;
 
 const expectedDatabaseName =
     "Installment_Management_System";
@@ -47,7 +52,6 @@ const getBackupDate = (folderName) => {
 const getPakistanWeekStart = () => {
     const now = new Date();
 
-    // Pakistan uses UTC+5.
     const pakistanTime = new Date(
         now.getTime() + 5 * 60 * 60 * 1000
     );
@@ -67,7 +71,6 @@ const getPakistanWeekStart = () => {
         0
     );
 
-    // Convert Pakistan midnight back to UTC.
     return mondayMidnightPakistan -
         5 * 60 * 60 * 1000;
 };
@@ -82,16 +85,13 @@ const isCompleteBackup = async (folderPath) => {
             return false;
         }
 
-        const databaseName = new URL(
-            mongoUri
-        ).pathname
-            .replace(/^\/+/, "")
-            .split("/")[0];
+        const databaseName = decodeURIComponent(
+            new URL(mongoUri).pathname
+                .replace(/^\/+/, "")
+                .split("/")[0]
+        );
 
-        // Verify the expected IMS database.
-        if (
-            databaseName !== expectedDatabaseName
-        ) {
+        if (databaseName !== expectedDatabaseName) {
             return false;
         }
 
@@ -108,12 +108,7 @@ const isCompleteBackup = async (folderPath) => {
 
             const stats = await fs.stat(bsonPath);
 
-            // File must exist, be a regular file,
-            // and contain data.
-            if (
-                !stats.isFile() ||
-                stats.size === 0
-            ) {
+            if (!stats.isFile() || stats.size === 0) {
                 return false;
             }
         }
@@ -184,6 +179,29 @@ const hasSuccessfulBackupThisWeek = async () => {
     }
 };
 
+// Automatic backups require both the primary admin
+// and the primary business information record.
+const isBusinessInitialized = async () => {
+    try {
+        const [adminExists, businessInfoExists] =
+            await Promise.all([
+                Admin.exists({}),
+                BusinessInfo.exists({
+                    settingKey: "primary"
+                })
+            ]);
+
+        return Boolean(adminExists && businessInfoExists);
+
+    } catch (error) {
+        console.error(
+            "Could not verify business initialization:",
+            error.message
+        );
+
+        return false;
+    }
+};
 // Start weekly backup scheduler.
 const startBackupScheduler = async () => {
 
@@ -192,6 +210,11 @@ const startBackupScheduler = async () => {
         console.log(
             "Startup backup skipped because the application is in maintenance mode."
         );
+    } else if (!(await isBusinessInitialized())) {
+        console.log(
+            "Startup backup skipped because the admin account or business information has not been initialized."
+        );
+
     } else {
 
         // 2. Run startup backup only if no successful
@@ -236,10 +259,17 @@ const startBackupScheduler = async () => {
         "0 10 * * 1",
         async () => {
 
-            // Check maintenance mode before scheduled backup.
             if (isMaintenanceMode()) {
                 console.log(
                     "Scheduled backup skipped because the application is in maintenance mode."
+                );
+
+                return;
+            }
+
+            if (!(await isBusinessInitialized())) {
+                console.log(
+                    "Scheduled backup skipped because the admin account or business information has not been initialized."
                 );
 
                 return;

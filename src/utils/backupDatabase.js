@@ -1,8 +1,12 @@
-
-import { execFile } from "node:child_process";
+﻿import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
+
+import {
+    backupDirectory,
+    mongodumpPath
+} from "../config/appPaths.js";
 
 import cleanupOldBackups from "./cleanupOldBackups.js";
 import createBackupArchive from "./createBackupArchive.js";
@@ -14,13 +18,25 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+const EXPECTED_DATABASE_NAME =
+    "Installment_Management_System";
+
+const REQUIRED_COLLECTIONS = [
+    "admins",
+    "businessinfos",
+    "counters",
+    "customers",
+    "expenses",
+    "installments",
+    "payments"
+];
+
 const backupDatabase = async ({
     lockAlreadyAcquired = false
 } = {}) => {
 
     let operationLock = null;
 
-    // Acquire a lock unless the caller already owns one
     if (!lockAlreadyAcquired) {
         operationLock =
             acquireBackupOperationLock("Database Backup");
@@ -35,8 +51,38 @@ const backupDatabase = async ({
     let archivePath = null;
 
     try {
-        const backupRoot =
-            process.env.BACKUP_PATH || "D:\\IMS_Backups";
+        // 1. Validate the MongoDB URI before creating
+        // folders or executing mongodump.
+        if (!process.env.MONGO_URI) {
+            throw new Error(
+                "Backup rejected: MONGO_URI is not configured."
+            );
+        }
+
+        let databaseName;
+
+        try {
+            const mongoUrl = new URL(process.env.MONGO_URI);
+
+            databaseName = decodeURIComponent(
+                mongoUrl.pathname
+                    .replace(/^\/+/, "")
+                    .split("/")[0]
+            );
+        } catch {
+            throw new Error(
+                "Backup rejected: MONGO_URI is invalid."
+            );
+        }
+
+        if (databaseName !== EXPECTED_DATABASE_NAME) {
+            throw new Error(
+                "Backup rejected: unexpected MongoDB database name."
+            );
+        }
+
+        // 2. Use the centralized application paths.
+        const backupRoot = backupDirectory;
 
         const timestamp = new Date()
             .toISOString()
@@ -47,13 +93,11 @@ const backupDatabase = async ({
             timestamp
         );
 
-        // 1. Create local backup directory
-        await fs.mkdir(backupPath, { recursive: true });
+        await fs.mkdir(backupPath, {
+            recursive: true
+        });
 
-        const mongodumpPath =
-            "C:\\MongoDB\\DatabaseTools\\mongodump.exe";
-
-        // 2. Create MongoDB backup
+        // 3. Create MongoDB backup.
         await execFileAsync(
             mongodumpPath,
             [
@@ -63,34 +107,11 @@ const backupDatabase = async ({
             { windowsHide: true }
         );
 
-        // 3. Verify the local backup
-        const databaseName = new URL(process.env.MONGO_URI)
-            .pathname
-            .replace(/^\/+/, "")
-            .split("/")[0];
-        
-        if (
-            databaseName !== "Installment_Management_System"
-        ) {
-            throw new Error(
-                "Backup rejected: unexpected MongoDB database name."
-            );
-        }
-
+        // 4. Verify the local backup.
         const databaseBackupPath = path.join(
             backupPath,
             databaseName
         );
-
-        const requiredCollections = [
-            "admins",
-            "businessinfos",
-            "counters",
-            "customers",
-            "expenses",
-            "installments",
-            "payments"
-        ];
 
         const backupFiles = await fs.readdir(
             databaseBackupPath
@@ -100,7 +121,7 @@ const backupDatabase = async ({
             file.endsWith(".bson")
         );
 
-        const missingCollections = requiredCollections.filter(
+        const missingCollections = REQUIRED_COLLECTIONS.filter(
             collectionName =>
                 !backupFiles.includes(`${collectionName}.bson`)
         );
@@ -111,6 +132,22 @@ const backupDatabase = async ({
             );
         }
 
+        // Verify every required BSON file is non-empty.
+        for (const collectionName of REQUIRED_COLLECTIONS) {
+            const bsonPath = path.join(
+                databaseBackupPath,
+                `${collectionName}.bson`
+            );
+
+            const stats = await fs.stat(bsonPath);
+
+            if (!stats.isFile() || stats.size === 0) {
+                throw new Error(
+                    `Local backup verification failed: ${collectionName}.bson is empty or invalid.`
+                );
+            }
+        }
+
         console.log(
             "Local MongoDB backup verified successfully.",
             {
@@ -119,9 +156,7 @@ const backupDatabase = async ({
             }
         );
 
-        
-
-        // 4. Prepare separate Google Drive backup status
+        // 5. Prepare separate Google Drive backup status.
         let cloudBackup = {
             success: false,
             status: "failed",
@@ -131,13 +166,13 @@ const backupDatabase = async ({
         };
 
         try {
-            // Keep the ZIP outside the source backup folder
+            // Keep ZIP outside the source backup folder.
             archivePath = path.join(
                 backupRoot,
                 `IMS_Database_Backup_${timestamp}.zip`
             );
 
-            // 5. Create ZIP archive
+            // 6. Create ZIP archive.
             const archiveResult = await createBackupArchive(
                 backupPath,
                 archivePath
@@ -148,7 +183,7 @@ const backupDatabase = async ({
                 archiveResult.archivePath
             );
 
-            // 6. Encrypt and upload to Google Drive
+            // 7. Encrypt and upload to Google Drive.
             const uploadResult =
                 await uploadBackupToGoogleDrive(archivePath);
 
@@ -166,7 +201,7 @@ const backupDatabase = async ({
             );
 
         } catch (error) {
-            // Local backup remains successful even if cloud upload fails
+            // Local backup remains safe if cloud upload fails.
             cloudBackup = {
                 success: false,
                 status: "failed",
@@ -181,7 +216,7 @@ const backupDatabase = async ({
             );
 
         } finally {
-            // 7. Remove temporary ZIP archive
+            // 8. Remove temporary ZIP archive.
             if (archivePath) {
                 try {
                     await fs.unlink(archivePath);
@@ -201,7 +236,7 @@ const backupDatabase = async ({
             }
         }
 
-        // 8. Keep only the latest 10 local backups
+        // 9. Keep only the latest 10 local backups.
         let deletedBackups = [];
         let cleanupWarning = null;
 
@@ -223,7 +258,7 @@ const backupDatabase = async ({
             );
         }
 
-        // 9. Return separate local and cloud statuses
+        // 10. Return separate local and cloud statuses.
         return {
             success: true,
             localBackup: {
@@ -243,7 +278,6 @@ const backupDatabase = async ({
         );
 
     } finally {
-        // Release only the lock acquired by this function
         operationLock?.release();
     }
 };

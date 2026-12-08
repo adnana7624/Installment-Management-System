@@ -14,17 +14,16 @@ export const createRecoverySession = (masterKey) => {
     }
 
     const token = crypto.randomBytes(32).toString("hex");
+    const expiresAt = Date.now() + SESSION_DURATION_MS;
 
     recoverySessions.set(token, {
         masterKey: Buffer.from(masterKey),
-        expiresAt: Date.now() + SESSION_DURATION_MS
+        expiresAt
     });
 
     return {
         token,
-        expiresAt: new Date(
-            Date.now() + SESSION_DURATION_MS
-        ).toISOString()
+        expiresAt: new Date(expiresAt).toISOString()
     };
 };
 

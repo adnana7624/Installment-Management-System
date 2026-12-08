@@ -1,25 +1,60 @@
-
-import fs from "node:fs/promises";
+﻿import fs from "node:fs/promises";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+
+import {
+    mongorestorePath
+} from "../config/appPaths.js";
 
 const execFileAsync = promisify(execFile);
 
 const restoreBackupToTestDatabase = async (extractionPath) => {
     try {
-        const databaseName = new URL(process.env.MONGO_URI)
-            .pathname
-            .replace(/^\/+/, "")
-            .split("/")[0];
+        if (!process.env.MONGO_URI || !extractionPath) {
+            throw new Error(
+                "MongoDB URI or extraction path is missing."
+            );
+        }
+
+        const sourceUri = new URL(process.env.MONGO_URI);
+
+        if (
+            sourceUri.protocol !== "mongodb:" &&
+            sourceUri.protocol !== "mongodb+srv:"
+        ) {
+            throw new Error(
+                "Invalid MongoDB connection URI."
+            );
+        }
+
+        const databaseName = decodeURIComponent(
+            sourceUri.pathname
+                .replace(/^\/+/, "")
+                .split("/")[0]
+        );
+
+        if (
+            databaseName !== "Installment_Management_System"
+        ) {
+            throw new Error(
+                "Test restore rejected: unexpected source database."
+            );
+        }
+
+        const absoluteExtractionPath = path.resolve(
+            extractionPath
+        );
 
         const databaseBackupPath = path.join(
-            extractionPath,
+            absoluteExtractionPath,
             databaseName
         );
 
-        // Verify extracted database folder
-        const files = await fs.readdir(databaseBackupPath);
+        // Verify extracted database folder.
+        const files = await fs.readdir(
+            databaseBackupPath
+        );
 
         const bsonFiles = files.filter(file =>
             file.endsWith(".bson")
@@ -31,14 +66,14 @@ const restoreBackupToTestDatabase = async (extractionPath) => {
             );
         }
 
-        // Restore into a separate test database
+        // Restore into a separate test database.
         const testDatabaseName = "IMS_Cloud_Restore_Test";
 
-        const restoreUri = new URL(process.env.MONGO_URI);
-        restoreUri.pathname = "/";
+        const restoreUri = new URL(
+            sourceUri.toString()
+        );
 
-        const mongorestorePath =
-            "C:\\MongoDB\\DatabaseTools\\mongorestore.exe";
+        restoreUri.pathname = "/";
 
         const restoreResult = await execFileAsync(
             mongorestorePath,
@@ -47,9 +82,7 @@ const restoreBackupToTestDatabase = async (extractionPath) => {
                 `--nsFrom=${databaseName}.*`,
                 `--nsTo=${testDatabaseName}.*`,
                 "--drop",
-
-                // IMPORTANT: Pass the parent extraction folder
-                extractionPath
+                absoluteExtractionPath
             ],
             {
                 windowsHide: true,
@@ -67,7 +100,7 @@ const restoreBackupToTestDatabase = async (extractionPath) => {
             restoreResult.stderr
         );
 
-        // Verify that documents were actually restored
+        // Verify that documents were actually restored.
         const restoreLogs =
             `${restoreResult.stdout}\n${restoreResult.stderr}`;
 
@@ -75,7 +108,10 @@ const restoreBackupToTestDatabase = async (extractionPath) => {
             /(\d+)\s+document\(s\)\s+restored successfully/i
         );
 
-        if (!restoredMatch || Number(restoredMatch[1]) === 0) {
+        if (
+            !restoredMatch ||
+            Number(restoredMatch[1]) === 0
+        ) {
             throw new Error(
                 "MongoDB did not restore any documents. " +
                 restoreLogs

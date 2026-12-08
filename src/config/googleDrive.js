@@ -1,11 +1,12 @@
 
 import { google } from "googleapis";
 import fs from "node:fs/promises";
-import path from "node:path";
 import crypto from "node:crypto";
+import { storageDirectory } from "./appPaths.js";
 
-const tokenDirectory = path.join(process.cwd(), "storage");
-const tokenPath = path.join(tokenDirectory, "google-drive-tokens.json");
+// Use the central application storage directory.
+const tokenDirectory = storageDirectory;
+const tokenPath = `${tokenDirectory}/google-drive-tokens.json`;
 
 const OAUTH_STATE_DURATION = 10 * 60 * 1000;
 

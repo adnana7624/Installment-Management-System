@@ -7,6 +7,10 @@ import { Readable } from "node:stream";
 import backupDatabase from "../utils/backupDatabase.js";
 
 import {
+    backupDirectory
+} from "../config/appPaths.js";
+
+import {
     generateGoogleAuthUrl,
     saveGoogleTokens,
     getGoogleDriveClient
@@ -48,8 +52,7 @@ import encryptBackup from "../utils/encryptBackup.js";
 import decryptBackup from "../utils/decryptBackup.js";
 
 
-const backupRoot =
-    process.env.BACKUP_PATH || "D:\\IMS_Backups";
+const backupRoot = backupDirectory;
 
 
 // ============================================

@@ -36,7 +36,8 @@ export const protectRecovery = async (req, res, next) => {
         }
 
         req.recovery = {
-            masterKey: session.masterKey
+            masterKey: session.masterKey,
+            token
         };
 
         next();

@@ -1,5 +1,5 @@
-
-import Admin from "../models/adminModel.js";
+import getApplicationSetupState
+    from "../utils/getApplicationSetupState.js";
 
 import getRecoveryBackupsFromGoogleDrive
     from "../utils/getRecoveryBackupsFromGoogleDrive.js";
@@ -23,8 +23,8 @@ import {
     deleteRecoverySession
 } from "../utils/recoverySession.js";
 
-import restoreRecoveryBackupToEmptyDatabase
-    from "../utils/restoreRecoveryBackupToEmptyDatabase.js";
+import restoreRecoveryBackupToFreshDatabase
+    from "../utils/restoreRecoveryBackupToFreshDatabase.js";
 
 const MAX_ATTEMPTS = 5;
 const LOCK_DURATION_MS = 15 * 60 * 1000;
@@ -50,19 +50,45 @@ const getAttemptRecord = (ip) => {
 };
 
 // ============================================
-// Connect Google Drive for recovery
+// Check Whether Recovery Is Allowed
+// ============================================
+
+const checkRecoveryAvailability = async (res) => {
+    const setupState = await getApplicationSetupState();
+
+    if (setupState.state === "ready") {
+        res.status(403).json({
+            success: false,
+            message:
+                "Recovery is unavailable because this application is already initialized."
+        });
+
+        return false;
+    }
+
+    if (setupState.state !== "recovery") {
+        res.status(409).json({
+            success: false,
+            message:
+                "Recovery is blocked because the database is not in a valid fresh-install state."
+        });
+
+        return false;
+    }
+
+    return true;
+};
+
+// ============================================
+// Connect Google Drive for Recovery
 // ============================================
 
 export const connectRecoveryGoogleDrive = async (req, res) => {
     try {
-        const adminExists = await Admin.exists({});
+        const allowed = await checkRecoveryAvailability(res);
 
-        if (adminExists) {
-            return res.status(403).json({
-                success: false,
-                message:
-                    "Recovery is unavailable because an admin account already exists."
-            });
+        if (!allowed) {
+            return;
         }
 
         const authUrl = generateGoogleAuthUrl("recovery");
@@ -81,10 +107,10 @@ export const connectRecoveryGoogleDrive = async (req, res) => {
             error.message
         );
 
-        return res.status(500).json({
+        return res.status(503).json({
             success: false,
             message:
-                "Unable to start Google recovery authorization."
+                "Unable to start Google recovery authorization. Check the database connection."
         });
     }
 };
@@ -97,47 +123,77 @@ export const verifyRecoveryCode = async (req, res) => {
     let masterKey;
 
     try {
-        const adminExists = await Admin.exists({});
+        const allowed = await checkRecoveryAvailability(res);
 
-        if (adminExists) {
-            return res.status(403).json({
-                success: false,
-                message:
-                    "Recovery is unavailable because an admin account already exists."
-            });
+        if (!allowed) {
+            return;
         }
 
-        const recoveryCode = req.body?.recoveryCode;
+    } catch (error) {
+        console.error(
+            "Recovery setup-state check failed:",
+            error.message
+        );
 
-        if (
-            typeof recoveryCode !== "string" ||
-            recoveryCode.length < 20 ||
-            recoveryCode.length > 200
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "Please provide a valid recovery code."
-            });
-        }
+        return res.status(503).json({
+            success: false,
+            message:
+                "Unable to verify application recovery status."
+        });
+    }
 
-        const ip = req.ip || "unknown";
-        const attemptRecord = getAttemptRecord(ip);
+    const recoveryCode = req.body?.recoveryCode;
 
-        if (attemptRecord.attempts >= MAX_ATTEMPTS) {
-            return res.status(429).json({
-                success: false,
-                message:
-                    "Too many recovery attempts. Please try again after 15 minutes."
-            });
-        }
+    if (
+        typeof recoveryCode !== "string" ||
+        recoveryCode.length < 20 ||
+        recoveryCode.length > 200
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "Please provide a valid recovery code."
+        });
+    }
 
-        // Download the encrypted recovery package.
-        const result =
+    const ip = req.ip || "unknown";
+    const attemptRecord = getAttemptRecord(ip);
+
+    if (attemptRecord.attempts >= MAX_ATTEMPTS) {
+        return res.status(429).json({
+            success: false,
+            message:
+                "Too many recovery attempts. Please try again after 15 minutes."
+        });
+    }
+
+    // Download failures are server/Google Drive errors.
+    // They must not count as incorrect recovery codes.
+
+    let packageResult;
+
+    try {
+        packageResult =
             await downloadRecoveryPackageFromGoogleDrive();
 
-        // Recover the original master encryption key.
+    } catch (error) {
+        console.error(
+            "Recovery package download failed:",
+            error.message
+        );
+
+        return res.status(503).json({
+            success: false,
+            message:
+                "Unable to download the recovery package from Google Drive. Check the Google Drive connection and try again."
+        });
+    }
+
+    // Only recovery-key verification failures count
+    // toward the five-attempt limit.
+
+    try {
         masterKey = await unwrapMasterKey(
-            result.recoveryPackage,
+            packageResult.recoveryPackage,
             recoveryCode
         );
 
@@ -145,13 +201,34 @@ export const verifyRecoveryCode = async (req, res) => {
             !Buffer.isBuffer(masterKey) ||
             masterKey.length !== 32
         ) {
-            throw new Error("Recovered encryption key is invalid.");
+            throw new Error(
+                "Recovered encryption key is invalid."
+            );
         }
 
-        // Create temporary server-side recovery session.
+    } catch (error) {
+        if (Buffer.isBuffer(masterKey)) {
+            masterKey.fill(0);
+            masterKey = null;
+        }
+
+        attemptRecord.attempts += 1;
+
+        console.warn(
+            `Recovery code verification failed. Attempts: ${attemptRecord.attempts}/${MAX_ATTEMPTS}.`
+        );
+
+        return res.status(401).json({
+            success: false,
+            message:
+                "The recovery code is incorrect or the recovery package could not be verified."
+        });
+    }
+
+    try {
         const session = createRecoverySession(masterKey);
 
-        // Clear temporary master key buffer.
+        // The session keeps its own copy of the master key.
         masterKey.fill(0);
         masterKey = null;
 
@@ -171,20 +248,15 @@ export const verifyRecoveryCode = async (req, res) => {
             masterKey.fill(0);
         }
 
-        const ip = req.ip || "unknown";
-        const attemptRecord = getAttemptRecord(ip);
-
-        attemptRecord.attempts += 1;
-
         console.error(
-            "Recovery verification failed:",
+            "Recovery session creation failed:",
             error.message
         );
 
-        return res.status(401).json({
+        return res.status(500).json({
             success: false,
             message:
-                "Recovery verification failed. Check your recovery code and Google Drive connection."
+                "Recovery code was verified, but a recovery session could not be created. Please try again."
         });
     }
 };
@@ -214,7 +286,7 @@ export const getRecoveryBackups = async (req, res) => {
             error.message
         );
 
-        return res.status(500).json({
+        return res.status(503).json({
             success: false,
             message:
                 "Unable to retrieve Google Drive backups."
@@ -281,33 +353,31 @@ export const restoreRecoveryBackupTest = async (req, res) => {
 };
 
 // ============================================
-// Restore Backup into Fresh Installation
+// Restore Backup into Fresh Desktop Installation
 // ============================================
 
 export const restoreRecoveryBackup = async (req, res) => {
+    const { fileId } = req.params;
+
+    if (
+        !fileId ||
+        typeof fileId !== "string" ||
+        !fileId.trim() ||
+        fileId.length > 200
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "A valid backup file ID is required."
+        });
+    }
+
     try {
-        const { fileId } = req.params;
+        // Recheck application state immediately before restoration.
 
-        if (
-            !fileId ||
-            typeof fileId !== "string" ||
-            fileId.length > 200
-        ) {
-            return res.status(400).json({
-                success: false,
-                message: "A valid backup file ID is required."
-            });
-        }
+        const allowed = await checkRecoveryAvailability(res);
 
-        // Recovery must only run when no admin exists.
-        const adminExists = await Admin.exists({});
-
-        if (adminExists) {
-            return res.status(403).json({
-                success: false,
-                message:
-                    "Recovery is unavailable because an admin account already exists."
-            });
+        if (!allowed) {
+            return;
         }
 
         const masterKey = req.recovery?.masterKey;
@@ -324,25 +394,38 @@ export const restoreRecoveryBackup = async (req, res) => {
             });
         }
 
-        // Restore the original business backup.
-        // This utility must only permit IMS_Clean_Install_Test.
+        // Production restore uses the dedicated desktop utility.
+        // The test database utility is not used here.
+
         const result =
-            await restoreRecoveryBackupToEmptyDatabase({
+            await restoreRecoveryBackupToFreshDatabase({
                 fileId,
                 masterKey
             });
 
-        // Invalidate recovery session only after successful verification.
+        // Invalidate the recovery session only after
+        // the restored database passes verification.
+
         deleteRecoverySession(recoveryToken);
 
         return res.status(200).json({
             success: true,
             message:
-                "Business backup restored and verified successfully. You can now log in using your original admin credentials.",
+                "Business data restored and verified successfully. You can now log in using your original admin credentials.",
             data: result
         });
 
     } catch (error) {
+        if (
+            error.message?.includes(
+                "another backup or restore operation is already running"
+            )
+        ) {
+            return res.status(409).json({
+                success: false,
+                message: error.message
+            });
+        }
         console.error(
             "Fresh-install recovery error:",
             error.message
@@ -351,7 +434,7 @@ export const restoreRecoveryBackup = async (req, res) => {
         return res.status(500).json({
             success: false,
             message:
-                "Business backup recovery failed. Check the server logs for details."
+                "Business data recovery failed. The database was not confirmed as restored. Check the server logs before retrying."
         });
     }
 };

@@ -1,5 +1,5 @@
 
-import * as archiver from "archiver";
+import { ZipArchive } from "archiver";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createWriteStream } from "node:fs";
@@ -19,7 +19,7 @@ const createBackupArchive = async (sourcePath, outputPath) => {
         return await new Promise((resolve, reject) => {
             const output = createWriteStream(outputPath);
 
-            const archive = archiver("zip", {
+            const archive = new ZipArchive({
                 zlib: { level: 9 }
             });
 
@@ -30,6 +30,7 @@ const createBackupArchive = async (sourcePath, outputPath) => {
                 settled = true;
 
                 output.destroy();
+
                 reject(error);
             };
 
@@ -49,8 +50,10 @@ const createBackupArchive = async (sourcePath, outputPath) => {
 
             archive.pipe(output);
             archive.directory(sourcePath, false);
+
             archive.finalize().catch(handleError);
         });
+
     } catch (error) {
         throw new Error(
             `Backup archive creation failed: ${error.message}`

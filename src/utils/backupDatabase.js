@@ -2,6 +2,7 @@
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
+import mongoose from "mongoose";
 
 import {
     backupDirectory,
@@ -19,6 +20,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 const EXPECTED_DATABASE_NAME =
+    process.env.IMS_DATABASE_NAME?.trim() ||
     "Installment_Management_System";
 
 const REQUIRED_COLLECTIONS = [
@@ -78,6 +80,14 @@ const backupDatabase = async ({
         if (databaseName !== EXPECTED_DATABASE_NAME) {
             throw new Error(
                 "Backup rejected: unexpected MongoDB database name."
+            );
+        }
+        if (
+            mongoose.connection.readyState !== 1 ||
+            mongoose.connection.name !== databaseName
+        ) {
+            throw new Error(
+                "Backup rejected: connected MongoDB database does not match MONGO_URI."
             );
         }
 

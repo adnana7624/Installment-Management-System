@@ -173,48 +173,41 @@ export const connectGoogleDrive = async (req, res) => {
 // Google OAuth Callback
 // ============================================
 
-
 export const googleDriveCallback = async (req, res) => {
     try {
         const { code, state, error } = req.query;
 
         if (error) {
-            return res.status(400).send(
-                "Google Drive authorization was cancelled or denied."
-            );
+            return res
+                .status(400)
+                .send("Google Drive authorization was cancelled or denied.");
         }
 
         if (!code || !state) {
-            return res.status(400).send(
-                "Google authorization code or state is missing."
-            );
+            return res
+                .status(400)
+                .send("Google authorization code or state is missing.");
         }
 
         const result = await saveGoogleTokens(code, state);
 
         if (result.flow === "recovery") {
             return res.redirect(
-                "http://localhost:5173/recovery?googleDrive=connected"
+                "http://127.0.0.1:5173/#/?googleDrive=connected"
             );
         }
 
         return res.redirect(
-            "http://localhost:5173/settings?googleDrive=connected"
+            "http://127.0.0.1:5173/#/?googleDrive=connected"
         );
-
     } catch (error) {
-        console.error(
-            "Google callback error:",
-            error.message
-        );
+        console.error("Google Drive callback error:", error);
 
-        return res.status(400).send(
-            "Google Drive authorization failed. Please try again."
-        );
+        return res
+            .status(400)
+            .send("Google Drive authorization failed. Please try again.");
     }
 };
-
-
 
 // ============================================
 // Verify Google Drive Connection

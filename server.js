@@ -2,11 +2,12 @@
 import "dotenv/config";
 
 import express from "express";
+import cors from "cors";
+import mongoose from "mongoose";
 
 import {
     ensureAppDirectories
 } from "./src/config/appPaths.js";
-import cors from "cors";
 
 import connectDB from "./src/config/db.js";
 import startBackupScheduler from "./src/utils/backupScheduler.js";
@@ -26,20 +27,52 @@ import {
     maintenanceMiddleware
 } from "./src/middleware/maintenanceMode.js";
 
+// ============================================
+// Application Configuration
+// ============================================
+
 const app = express();
 
-const port = process.env.PORT || 3000;
+const port = Number(process.env.PORT) || 3000;
 
-// 1. Middleware
+const isProduction = process.env.NODE_ENV === "production";
+
+const allowedOrigins = (
+    process.env.IMS_ALLOWED_ORIGINS ||
+    (isProduction ? "" : "http://localhost:5173")
+)
+    .split(",")
+    .map(origin => origin.trim())
+    .filter(Boolean);
+
+// ============================================
+// CORS Configuration
+// ============================================
+
 app.use(cors({
-    origin: "http://localhost:5173"
+    origin: (origin, callback) => {
+        // Requests without an Origin header are permitted.
+        // This supports local tools and non-browser clients.
+
+        if (!origin) {
+            return callback(null, true);
+        }
+
+        if (allowedOrigins.includes(origin)) {
+            return callback(null, true);
+        }
+
+        return callback(null, false);
+    }
 }));
 
 app.use(express.json());
-
 app.use(maintenanceMiddleware);
 
-// 2. API Routes
+// ============================================
+// API Routes
+// ============================================
+
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/installments", installmentRoutes);
 app.use("/api/v1/payments", paymentRoutes);
@@ -48,47 +81,148 @@ app.use("/api/v1/dashboard", dashboardRoutes);
 app.use("/api/v1/reports", reportRoutes);
 app.use("/api/v1/backups", backupRoutes);
 app.use("/api/v1/business-info", businessInfoRoutes);
-app.use("/api/v1/setup",setupRoutes);
-app.use("/api/v1/recovery",recoveryRoutes);
+app.use("/api/v1/setup", setupRoutes);
+app.use("/api/v1/recovery", recoveryRoutes);
 
-// 3. Health Check
+// ============================================
+// Health Check
+// ============================================
+
 app.get("/", (req, res) => {
     return res.status(200).json({
         success: true,
-        message: "App running successfully"
+        message: "IMS application running successfully"
     });
 });
 
-// 4. Start Application
+// ============================================
+// Server Lifecycle
+// ============================================
+
+let httpServer = null;
+let schedulerTask = null;
+let shuttingDown = false;
+
+const shutdown = async (signal) => {
+    if (shuttingDown) {
+        return;
+    }
+
+    shuttingDown = true;
+
+    console.log(
+        `\n${signal} received. Starting application shutdown...`
+    );
+
+    try {
+        // Stop future scheduled backups.
+        if (schedulerTask) {
+            schedulerTask.stop();
+
+            console.log(
+                "Backup scheduler stopped."
+            );
+        }
+
+        // Stop accepting new HTTP requests and wait
+        // for existing requests to finish.
+        if (httpServer?.listening) {
+            await new Promise((resolve, reject) => {
+                httpServer.close(error => {
+                    if (error) {
+                        reject(error);
+                    } else {
+                        resolve();
+                    }
+                });
+            });
+
+            console.log(
+                "HTTP server closed."
+            );
+        }
+
+        // Disconnect MongoDB after HTTP requests finish.
+        if (mongoose.connection.readyState !== 0) {
+            await mongoose.disconnect();
+
+            console.log(
+                "MongoDB disconnected."
+            );
+        }
+
+        console.log(
+            "IMS application shutdown completed."
+        );
+
+        process.exitCode = 0;
+
+    } catch (error) {
+        console.error(
+            "Application shutdown error:",
+            error.message
+        );
+
+        process.exitCode = 1;
+    }
+};
+
+// Windows and other operating systems.
+process.on("SIGINT", () => {
+    shutdown("SIGINT");
+});
+
+process.on("SIGTERM", () => {
+    shutdown("SIGTERM");
+});
+
+// ============================================
+// Start Application
+// ============================================
+
 const startServer = async () => {
     try {
-        // Create persistent application directories first.
         await ensureAppDirectories();
 
-        console.log("Application directories initialized.");
+        console.log(
+            "Application directories initialized."
+        );
 
-        // Connect MongoDB before accepting requests.
         await connectDB();
 
-        console.log("MongoDB connected successfully.");
+        console.log(
+            "MongoDB connected successfully."
+        );
 
-        // Start HTTP server.
-        const server = app.listen(port, () => {
+        httpServer = app.listen(port, () => {
             console.log(
-                `Server running on port no ${port}`
+                `IMS backend running on port ${port}.`
             );
 
-            // Start backup scheduler in the background.
-            // Startup backup will not block the API server.
-            startBackupScheduler().catch(error => {
-                console.error(
-                    "Backup scheduler initialization failed:",
-                    error.message
-                );
-            });
+            console.log(
+                `Environment: ${process.env.NODE_ENV || "development"}`
+            );
+
+            // Start the scheduler once the server is listening.
+            startBackupScheduler()
+                .then(task => {
+                    schedulerTask = task;
+
+                    // Handle shutdown requested while the scheduler
+                    // was performing its startup backup check.
+                    if (shuttingDown && schedulerTask) {
+                        schedulerTask.stop();
+                    }
+                })
+                .catch(error => {
+                    console.error(
+                        "Backup scheduler initialization failed:",
+                        error.message
+                    );
+                });
         });
 
-        server.on("error", error => {
+        httpServer.on("error", error => {
             console.error(
                 "HTTP server error:",
                 error.message
@@ -101,7 +235,7 @@ const startServer = async () => {
             error.message
         );
 
-        process.exit(1);
+        process.exitCode = 1;
     }
 };
 
